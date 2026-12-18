@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { ExternalLink, FolderOpen, ListPlus, MoreHorizontal, Pencil, Scissors, Trash2, ListMinus, ListEnd, Layers, Package } from 'lucide-react'
+import { AudioLines, ExternalLink, FolderOpen, ListPlus, MoreHorizontal, Pencil, Scissors, Trash2, ListMinus, ListEnd, Layers, Package } from 'lucide-react'
 import type { Song } from '@shared/types'
 import { siteName } from '@shared/sites'
 import { useVersionGroups, versionsOf } from '@/lib/versions'
 import { api, newJobId } from '@/lib/api'
 import { useApp } from '@/lib/store'
 import { usePlayer } from '@/lib/player'
+import { breakDown, useWmas } from '@/lib/wmas'
 import { IconButton, cx } from './ui'
 
 export async function reclip(song: Song) {
@@ -37,6 +38,7 @@ export function SongActions({ song, playlistId, className }: { song: Song; playl
   const toast = useApp((s) => s.toast)
   const enqueue = usePlayer((s) => s.enqueue)
   const groups = useVersionGroups()
+  const wmas = useWmas((s) => s.installed)
   const versionCount = versionsOf(groups, song).length
   const site = song.sourceUrl.startsWith('file:') ? null : siteName(song.sourceUrl) ?? 'source page'
 
@@ -78,7 +80,7 @@ export function SongActions({ song, playlistId, className }: { song: Song; playl
         <MoreHorizontal size={16} />
       </IconButton>
       {open && (
-        <div className="absolute right-0 top-8 z-30 w-60 rounded-xl border border-ink-600 bg-ink-800 p-1.5 shadow-2xl">
+        <div className="absolute right-0 top-8 z-30 w-64rounded-xl border border-ink-600 bg-ink-800 p-1.5 shadow-2xl">
           <button className={item} onClick={() => (enqueue(song), setOpen(false))}>
             <ListEnd size={15} /> Add to queue
           </button>
@@ -116,6 +118,11 @@ export function SongActions({ song, playlistId, className }: { song: Song; playl
           <button className={item} onClick={() => (reclip(song), setOpen(false))}>
             <Scissors size={15} /> Re-clip
           </button>
+          {wmas && (
+            <button className={item} onClick={() => (breakDown(song), setOpen(false))} title="Split it into vocals, drums, bass and more in What Makes a Song">
+              <AudioLines size={15} /> Break down in What Makes a Song
+            </button>
+          )}
           <button className={item} onClick={() => (api.song.reveal(song.filePath), setOpen(false))}>
             <FolderOpen size={15} /> Show in folder
           </button>

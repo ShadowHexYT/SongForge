@@ -18,7 +18,8 @@ import {
   FileAudio,
   Upload,
   Headphones,
-  Wand2
+  Wand2,
+  Download
 } from 'lucide-react'
 import { SITES, isPlaylistUrl } from '@shared/sites'
 import { Anvil } from '@/components/ForgeIcons'
@@ -60,12 +61,13 @@ export function ForgePage() {
     inputRef.current?.focus()
   }, [])
 
-  const submit = async (value = text) => {
+  const submit = async (value = text, quick = false) => {
     const found = extractUrls(value)
     if (found.length) {
-      const { videos } = queueLinks(found)
+      const { videos } = queueLinks(found, quick)
       setText('')
-      if (videos > 1) toast({ kind: 'info', title: `Queued ${videos} videos`, body: 'They download in the background. Open each one when it’s ready.' })
+      if (quick && videos) toast({ kind: 'info', title: videos > 1 ? `Downloading ${videos} songs` : 'Downloading the song', body: 'The whole video is saved as an MP3 in your library.' })
+      else if (videos > 1) toast({ kind: 'info', title: `Queued ${videos} videos`, body: 'They download in the background. Open each one when it’s ready.' })
       return
     }
     const q = value.trim()
@@ -117,7 +119,7 @@ export function ForgePage() {
 
   const queued = queue.items.filter((i) => i.status !== 'opened')
   const isNew = !songs.length && !sessions.length && !queued.length && !results
-  const inQueue = (url: string) => queue.items.some((i) => i.url === url && i.status !== 'opened' && i.status !== 'error')
+  const inQueue = (url: string) => queue.items.some((i) => i.url === url && (i.status === 'waiting' || i.status === 'loading' || i.status === 'ready'))
 
   return (
     <div
@@ -199,6 +201,18 @@ export function ForgePage() {
               </Button>
             </>
           )}
+          {mode === 'links' && (
+            <Button
+              type="button"
+              size="lg"
+              className="mt-0.5"
+              onClick={() => submit(text, true)}
+              icon={<Download size={17} />}
+              title="Save the whole video as an MP3 in your library, without opening the editor"
+            >
+              <span className="max-md:hidden">Quick download</span>
+            </Button>
+          )}
           <Button
             type="submit"
             variant="primary"
@@ -211,7 +225,7 @@ export function ForgePage() {
           </Button>
         </div>
         <p className="mt-2.5 pl-2 text-xs leading-relaxed text-ink-400">
-          Paste several links, a whole playlist or a channel, or drop a file here. Links with <span className="font-mono">&amp;t=</span> start the clip at that time.
+          Paste several links, a whole playlist or a channel, or drop a file here. <b className="font-medium text-ink-300">Quick download</b> saves the whole video as an MP3 without clipping. Links with <span className="font-mono">&amp;t=</span> start the clip at that time.
         </p>
       </form>
 
@@ -265,8 +279,12 @@ export function ForgePage() {
             {queued.map((it) => (
               <div key={it.id} className="flex items-center gap-4 px-5 py-3">
                 <div className="relative aspect-video w-24 shrink-0 overflow-hidden rounded-md bg-ink-800">
-                  {(it.source?.thumbnailPath || it.thumbnail) && (
-                    <img src={it.source?.thumbnailPath ? mediaUrl(it.source.thumbnailPath) : it.thumbnail} alt="" className="size-full object-cover" />
+                  {it.song?.coverPath ? (
+                    <img src={mediaUrl(it.song.coverPath, it.song.updatedAt)} alt="" className="size-full object-cover" />
+                  ) : (
+                    (it.source?.thumbnailPath || it.thumbnail) && (
+                      <img src={it.source?.thumbnailPath ? mediaUrl(it.source.thumbnailPath) : it.thumbnail} alt="" className="size-full object-cover" />
+                    )
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
@@ -277,6 +295,10 @@ export function ForgePage() {
                       <span className="shrink-0 text-xs text-ink-400">
                         {it.stage} {it.status === 'loading' && `${Math.round(it.progress)}%`}
                       </span>
+                    </div>
+                  ) : it.status === 'saved' ? (
+                    <div className="mt-1 flex items-center gap-1.5 text-xs text-emerald-400">
+                      <CheckCircle2 size={13} /> Saved to your library · {fmtTime(it.song?.duration ?? 0)}
                     </div>
                   ) : it.status === 'error' ? (
                     <div className="mt-1 flex items-center gap-1.5 text-xs text-red-400">
@@ -289,13 +311,29 @@ export function ForgePage() {
                   )}
                 </div>
                 {it.status === 'ready' && (
-                  <Button size="sm" variant="primary" onClick={() => queue.open(it.id)} icon={<Scissors size={14} />}>
-                    <span className="max-md:hidden">Open editor</span>
+                  <>
+                    <IconButton label="Quick download: save the whole video as an MP3" size="sm" onClick={() => queue.quick(it.id)}>
+                      <Download size={15} />
+                    </IconButton>
+                    <Button size="sm" variant="primary" onClick={() => queue.open(it.id)} icon={<Scissors size={14} />}>
+                      <span className="max-md:hidden">Open editor</span>
+                    </Button>
+                  </>
+                )}
+                {it.status === 'saved' && it.song && (
+                  <Button size="sm" onClick={() => playSongs([it.song!], 0)} icon={<Play size={13} fill="currentColor" />}>
+                    <span className="max-md:hidden">Play</span>
                   </Button>
                 )}
-                <IconButton label="Remove" size="sm" onClick={() => queue.remove(it.id)} disabled={it.status === 'loading'}>
-                  <X size={15} />
-                </IconButton>
+                {it.status === 'loading' ? (
+                  <Button size="sm" variant="ghost" onClick={() => queue.remove(it.id)} icon={<X size={14} />}>
+                    Cancel
+                  </Button>
+                ) : (
+                  <IconButton label={it.status === 'waiting' ? 'Cancel' : 'Remove'} size="sm" onClick={() => queue.remove(it.id)}>
+                    <X size={15} />
+                  </IconButton>
+                )}
               </div>
             ))}
           </div>
@@ -340,6 +378,17 @@ export function ForgePage() {
                           {r.views ? ` · ${fmtViews(r.views)}` : ''}
                         </div>
                       </div>
+                      <IconButton
+                        label="Quick download: save the whole video as an MP3"
+                        size="sm"
+                        disabled={queuedAlready}
+                        onClick={() => {
+                          queue.addQuick([{ url: r.url, title: r.title, thumbnail: r.thumbnail }])
+                          toast({ kind: 'info', title: 'Downloading the song', body: r.title })
+                        }}
+                      >
+                        <Download size={15} />
+                      </IconButton>
                       <IconButton
                         label={queuedAlready ? 'In queue' : 'Add to queue'}
                         size="sm"

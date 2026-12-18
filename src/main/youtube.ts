@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import type { Chapter, PlaylistEntry, PlaylistInfo, PreparedSource, SearchResult, SourceInfo } from '@shared/types'
 import { ensureDir, paths } from './store'
-import { ensureYtdlp, ffmpegPath, run, ytdlpBaseArgs, ytdlpEnv, ytdlpPath } from './tools'
+import { CanceledError, ensureYtdlp, ffmpegPath, killTree, run, ytdlpBaseArgs, ytdlpEnv, ytdlpPath } from './tools'
 
 export function extractVideoId(url: string): string | null {
   const m =
@@ -21,9 +21,9 @@ export function extractStartTime(url: string): number | null {
   return (Number(m[1] ?? 0) * 3600) + (Number(m[2] ?? 0) * 60) + Number(m[3] ?? 0)
 }
 
-export async function fetchInfo(url: string): Promise<SourceInfo> {
+export async function fetchInfo(url: string, signal?: AbortSignal): Promise<SourceInfo> {
   await ensureYtdlp()
-  const r = await run(ytdlpPath(), [...ytdlpBaseArgs(), '-J', '--skip-download', url], { env: ytdlpEnv })
+  const r = await run(ytdlpPath(), [...ytdlpBaseArgs(), '-J', '--skip-download', url], { env: ytdlpEnv, signal })
   if (r.code !== 0) throw new Error(friendlyYtError(r.stderr))
   const j = JSON.parse(r.stdout)
   // YouTube keeps its plain video id (so older caches still match); other sites get a prefix
@@ -73,12 +73,13 @@ function findFile(dir: string, prefix: string): string | null {
 
 type Progress = (stage: string, percent: number, detail?: string) => void
 
-async function ytDownload(url: string, dir: string, name: string, format: string, extra: string[], onPct: (p: number) => void) {
+async function ytDownload(url: string, dir: string, name: string, format: string, extra: string[], onPct: (p: number) => void, signal?: AbortSignal) {
   const r = await run(
     ytdlpPath(),
     [...ytdlpBaseArgs(), '-f', format, ...extra, '-o', join(dir, `${name}.%(ext)s`), url],
     {
       env: ytdlpEnv,
+      signal,
       onLine: (l) => {
         const m = l.match(/\[download\]\s+(\d+(?:\.\d+)?)%/)
         if (m) onPct(Number(m[1]))
@@ -92,13 +93,15 @@ async function ytDownload(url: string, dir: string, name: string, format: string
 }
 
 /** Compute waveform peaks (max abs amplitude, 0..1) by streaming PCM from ffmpeg. */
-export function computePeaks(audioPath: string, perSecond = 50): Promise<number[]> {
+export function computePeaks(audioPath: string, perSecond = 50, signal?: AbortSignal): Promise<number[]> {
   const rate = 8000
   const bucket = Math.round(rate / perSecond)
   return new Promise((resolve, reject) => {
     const ff = spawn(ffmpegPath(), ['-v', 'error', '-i', audioPath, '-ac', '1', '-ar', String(rate), '-f', 's16le', 'pipe:1'], {
       windowsHide: true
     })
+    const onAbort = () => killTree(ff.pid)
+    signal?.addEventListener('abort', onAbort, { once: true })
     const peaks: number[] = []
     let cur = 0
     let n = 0
@@ -119,6 +122,8 @@ export function computePeaks(audioPath: string, perSecond = 50): Promise<number[
     })
     ff.on('error', reject)
     ff.on('close', (code) => {
+      signal?.removeEventListener('abort', onAbort)
+      if (signal?.aborted) return reject(new CanceledError())
       if (code !== 0) return reject(new Error('Could not read audio for the waveform'))
       if (n) peaks.push(cur)
       let max = 1
@@ -152,7 +157,7 @@ export async function extractImage(file: string, dest: string, atSecond = 0): Pr
  * Use an audio or video file from this PC as a source. The file is copied into the source cache
  * so re-clipping keeps working even after the forged MP3 replaces the original.
  */
-async function prepareLocal(url: string, onProgress: Progress): Promise<PreparedSource> {
+async function prepareLocal(url: string, onProgress: Progress, signal?: AbortSignal): Promise<PreparedSource> {
   const file = fileURLToPath(url)
   const id = 'local-' + createHash('sha1').update(file.toLowerCase()).digest('hex').slice(0, 12)
   const dir = ensureDir(join(paths.cache, id))
@@ -177,7 +182,7 @@ async function prepareLocal(url: string, onProgress: Progress): Promise<Prepared
   const hasThumb = await extractImage(copy, thumb, isVideo ? Math.min(5, duration / 3) : 0)
   onProgress('Analyzing waveform', 70)
   const peaksPerSecond = 50
-  const peaks = await computePeaks(copy, peaksPerSecond)
+  const peaks = await computePeaks(copy, peaksPerSecond, signal)
   const name = basename(file, extname(file))
   const prepared: PreparedSource = {
     id,
@@ -199,12 +204,22 @@ async function prepareLocal(url: string, onProgress: Progress): Promise<Prepared
   return prepared
 }
 
-export async function prepareSource(url: string, withVideo: boolean, onProgress: Progress): Promise<PreparedSource> {
-  if (url.startsWith('file:')) return prepareLocal(url, onProgress)
+/** Delete a source folder that never finished downloading (no source.json yet). */
+function removePartial(dir: string) {
+  if (existsSync(join(dir, 'source.json'))) return
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 })
+  } catch {
+    /* still locked; the next download of this video reuses it */
+  }
+}
+
+export async function prepareSource(url: string, withVideo: boolean, onProgress: Progress, signal?: AbortSignal): Promise<PreparedSource> {
+  if (url.startsWith('file:')) return prepareLocal(url, onProgress, signal)
   onProgress('Checking downloader', 2)
   await ensureYtdlp((p) => onProgress('Installing yt-dlp (first run)', p * 0.1))
   onProgress('Reading video info', 8)
-  const info = await fetchInfo(url)
+  const info = await fetchInfo(url, signal)
   const dir = ensureDir(join(paths.cache, info.id))
   const manifest = join(dir, 'source.json')
 
@@ -215,6 +230,8 @@ export async function prepareSource(url: string, withVideo: boolean, onProgress:
       return { ...cached, ...info }
     }
   }
+  // A canceled download leaves half-written files behind: remove them once yt-dlp has let go
+  signal?.addEventListener('abort', () => setTimeout(() => removePartial(dir), 1500), { once: true })
 
   let audioPct = 0
   let videoPct = withVideo ? 0 : 100
@@ -224,7 +241,7 @@ export async function prepareSource(url: string, withVideo: boolean, onProgress:
   const audioJob = ytDownload(url, dir, 'audio', 'bestaudio[ext=m4a]/bestaudio/b', [], (p) => {
     audioPct = p
     report()
-  })
+  }, signal)
   const videoJob = withVideo
     ? ytDownload(
         url,
@@ -235,7 +252,8 @@ export async function prepareSource(url: string, withVideo: boolean, onProgress:
         (p) => {
           videoPct = p
           report()
-        }
+        },
+        signal
       ).catch(() => null) // preview is optional
     : Promise.resolve(null)
 
@@ -243,7 +261,7 @@ export async function prepareSource(url: string, withVideo: boolean, onProgress:
   const thumbJob = (async () => {
     if (!info.thumbnailUrl) return
     try {
-      const res = await fetch(info.thumbnailUrl)
+      const res = await fetch(info.thumbnailUrl, { signal })
       if (!res.ok) return
       const ext = (res.headers.get('content-type') ?? '').includes('webp') ? 'webp' : 'jpg'
       thumbnailPath = join(dir, `thumb.${ext}`)
@@ -254,6 +272,7 @@ export async function prepareSource(url: string, withVideo: boolean, onProgress:
   })()
 
   const [audioPath, downloadedVideo] = await Promise.all([audioJob, videoJob, thumbJob])
+  if (signal?.aborted) throw new CanceledError()
   // Audio-only sites (SoundCloud) hand back audio for the "video" too: drop it so the editor shows the artwork
   let videoPath = downloadedVideo
   if (videoPath && !(await hasVideoStream(videoPath))) {
@@ -262,7 +281,7 @@ export async function prepareSource(url: string, withVideo: boolean, onProgress:
   }
   onProgress('Analyzing waveform', 88)
   const peaksPerSecond = 50
-  const peaks = await computePeaks(audioPath, peaksPerSecond)
+  const peaks = await computePeaks(audioPath, peaksPerSecond, signal)
 
   const prepared: PreparedSource = { ...info, audioPath, videoPath, thumbnailPath, peaks, peaksPerSecond }
   writeFileSync(manifest, JSON.stringify(prepared))

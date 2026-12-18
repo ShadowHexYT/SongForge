@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertCircle, Check, ListVideo, Loader2, Search } from 'lucide-react'
+import { AlertCircle, Check, Download, ListVideo, Loader2, Search } from 'lucide-react'
 import type { PlaylistInfo } from '@shared/types'
 import { siteName } from '@shared/sites'
 import { api } from '@/lib/api'
@@ -11,11 +11,11 @@ import { Button, Modal, cx } from './ui'
 const videoId = (url: string) => url.match(/(?:v=|youtu\.be\/|\/shorts\/)([A-Za-z0-9_-]{11})/)?.[1]
 
 /** Pick which videos of a playlist or channel to queue. */
-export function PlaylistPicker({ urls }: { urls: string[] }) {
+export function PlaylistPicker({ urls, quick }: { urls: string[]; quick?: boolean }) {
   const url = urls[0]
   const close = () => {
     const rest = urls.slice(1)
-    useApp.getState().openSheet(rest.length ? { kind: 'playlist', urls: rest } : null)
+    useApp.getState().openSheet(rest.length ? { kind: 'playlist', urls: rest, quick } : null)
   }
   const songs = useApp((s) => s.library.songs)
   const toast = useApp((s) => s.toast)
@@ -70,9 +70,15 @@ export function PlaylistPicker({ urls }: { urls: string[] }) {
     })
   const allShown = shown.length > 0 && shown.every((e) => picked.has(e.url))
 
-  const queueThem = () => {
-    useQueue.getState().add(chosen.map((e) => ({ url: e.url, title: e.title, thumbnail: e.thumbnail })))
-    toast({ kind: 'info', title: `Queued ${chosen.length} video${chosen.length === 1 ? '' : 's'}`, body: 'They download one at a time. Open each one when it’s ready.' })
+  const queueThem = (asMp3: boolean) => {
+    const entries = chosen.map((e) => ({ url: e.url, title: e.title, thumbnail: e.thumbnail }))
+    if (asMp3) useQueue.getState().addQuick(entries)
+    else useQueue.getState().add(entries)
+    toast(
+      asMp3
+        ? { kind: 'info', title: `Downloading ${chosen.length} song${chosen.length === 1 ? '' : 's'}`, body: 'Each whole video is saved as an MP3 in your library, one at a time.' }
+        : { kind: 'info', title: `Queued ${chosen.length} video${chosen.length === 1 ? '' : 's'}`, body: 'They download one at a time. Open each one when it’s ready.' }
+    )
     const st = useApp.getState()
     if (st.route.name !== 'forge' && st.route.name !== 'editor') st.navigate({ name: 'forge' })
     close()
@@ -165,8 +171,17 @@ export function PlaylistPicker({ urls }: { urls: string[] }) {
             <Button variant="ghost" onClick={close}>
               Cancel
             </Button>
-            <Button variant="primary" disabled={!chosen.length} onClick={queueThem} icon={<ListVideo size={16} />}>
-              Queue {chosen.length || ''} video{chosen.length === 1 ? '' : 's'}
+            <Button
+              variant={quick ? 'primary' : 'secondary'}
+              disabled={!chosen.length}
+              onClick={() => queueThem(true)}
+              icon={<Download size={16} />}
+              title="Save each whole video as an MP3 without opening the editor"
+            >
+              Download {chosen.length || ''} as MP3{chosen.length === 1 ? '' : 's'}
+            </Button>
+            <Button variant={quick ? 'secondary' : 'primary'} disabled={!chosen.length} onClick={() => queueThem(false)} icon={<ListVideo size={16} />}>
+              Queue {chosen.length || ''} to clip
             </Button>
           </div>
         </div>

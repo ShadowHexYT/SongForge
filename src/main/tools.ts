@@ -18,9 +18,13 @@ export interface RunOptions extends SpawnOptions {
 
 /** Spawn a process, collect output, and stream lines to an optional callback. */
 export function run(cmd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
-  const { onLine, ...spawnOpts } = opts
+  const { onLine, signal, ...spawnOpts } = opts
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new CanceledError())
     const child = spawn(cmd, args, { windowsHide: true, ...spawnOpts })
+    const onAbort = () => killTree(child.pid)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    child.on('close', () => signal?.removeEventListener('abort', onAbort))
     let stdout = ''
     let stderr = ''
     const pump = (stream: 'stdout' | 'stderr') => {
@@ -39,7 +43,29 @@ export function run(cmd: string, args: string[], opts: RunOptions = {}): Promise
     child.stdout?.on('data', pump('stdout'))
     child.stderr?.on('data', pump('stderr'))
     child.on('error', reject)
-    child.on('close', (code) => resolve({ code: code ?? -1, stdout, stderr }))
+    child.on('close', (code) => (signal?.aborted ? reject(new CanceledError()) : resolve({ code: code ?? -1, stdout, stderr })))
+  })
+}
+
+/** Thrown when the user cancels a download or forge. */
+export class CanceledError extends Error {
+  constructor() {
+    super('Canceled')
+  }
+}
+
+/**
+ * Stop a process and everything it started. yt-dlp.exe is a bundled Python app that runs a second
+ * process (and ffmpeg), so killing only the first one leaves the download running.
+ */
+export function killTree(pid: number | undefined) {
+  if (!pid) return
+  spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {
+    try {
+      process.kill(pid)
+    } catch {
+      /* already gone */
+    }
   })
 }
 
