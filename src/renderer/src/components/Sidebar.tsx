@@ -1,11 +1,12 @@
 import { useState, type ComponentType } from 'react'
-import { Library, ListMusic, Plus, Settings, Radio, Moon, Sun, Monitor, CircleHelp } from 'lucide-react'
+import { AudioLines, Library, ListMusic, Plus, Settings, Radio, Moon, Sun, Monitor, CircleHelp } from 'lucide-react'
 import { Anvil } from './ForgeIcons'
 import type { Appearance } from '@shared/types'
 import { api } from '@/lib/api'
 import { useApp, type Route } from '@/lib/store'
 import { usePlayer } from '@/lib/player'
 import { useQueue } from '@/lib/queue'
+import { breakDown, useWmas } from '@/lib/wmas'
 import { LogoMark } from './Logo'
 import { cx, EqIcon } from './ui'
 
@@ -19,6 +20,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
   const current = usePlayer((s) => s.current())
   const playing = usePlayer((s) => s.playing)
   const queueBusy = useQueue((s) => s.items.filter((i) => i.status === 'loading' || i.status === 'waiting').length)
+  const wmas = useWmas((s) => s.installed)
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
 
@@ -196,6 +198,29 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
         </div>
       )}
 
+      {wmas && (
+        // Only shown when What Makes a Song is installed too
+        <div className={cx('flex', collapsed ? 'justify-center' : 'px-3')}>
+          <button
+            onClick={() => breakDown(current ?? undefined)}
+            title={current ? `Break down “${current.title}” in What Makes a Song` : 'Open What Makes a Song'}
+            className={cx(
+              'group flex h-11 items-center rounded-lg text-left transition hover:bg-ink-850',
+              collapsed ? 'w-10 justify-center' : 'w-full gap-3 px-3'
+            )}
+          >
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-violet-500/15 text-violet-300 group-hover:bg-violet-500/25">
+              <AudioLines size={16} />
+            </span>
+            {!collapsed && (
+              <span className="min-w-0 flex-1 leading-tight">
+                <span className="block truncate text-[13px] font-medium text-ink-200 group-hover:text-ink-100">Break down a song</span>
+                <span className="block truncate text-[11px] text-ink-400">{current ? current.title : 'What Makes a Song'}</span>
+              </span>
+            )}
+          </button>
+        </div>
+      )}
       <div className={cx('flex pb-3', collapsed ? 'justify-center' : 'px-3')}>
         <button
           onClick={cycleAppearance}

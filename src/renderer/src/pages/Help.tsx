@@ -23,7 +23,8 @@ import {
   ScanSearch,
   ArrowUpCircle,
   Languages,
-  ListChecks
+  ListChecks,
+  Download
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { Anvil, SmithHammer } from '@/components/ForgeIcons'
@@ -66,6 +67,18 @@ const GUIDES: Guide[] = [
       <>Press <b>Forge all</b> at the top right.</>
     ],
     tip: <>No luck? While listening, press <Kbd>M</Kbd> wherever a song starts. Each marker turns into a clip with the scissors button.</>
+  },
+  {
+    id: 'quick',
+    icon: <Download size={18} />,
+    title: 'Download a whole song as an MP3',
+    summary: 'No clipping: the whole video, straight into your library.',
+    steps: [
+      <>Paste a link in <b>Forge</b> and press <b>Quick download</b> instead of Forge.</>,
+      <>SongForge downloads it, guesses the title and artist, adds lyrics when it finds a match, and saves the MP3 to your library and Spotify folder.</>,
+      <>Already downloading something to clip? Press the <b>download</b> button on it in the queue to save the whole thing instead.</>
+    ],
+    tip: <>For a playlist, press <b>Download as MP3s</b> in the list of videos. Press <b>Cancel</b> on anything still downloading to stop it.</>
   },
   {
     id: 'playlists',

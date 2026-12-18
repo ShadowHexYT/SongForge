@@ -20,6 +20,8 @@ import { deleteSong, exportM3U, exportSong, mergeSongs, patchSong, retagSong, sa
 import { installDemucs, toolStatus, updateYtdlp, ensureYtdlp } from './tools'
 import { openSpotify, spotifyStatus } from './spotify'
 import { rmSync } from 'node:fs'
+import { quickDownload } from './quick'
+import { openInWmas, wmasPath } from './wmas'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 
@@ -97,9 +99,12 @@ app.on('second-instance', (_e, argv) => {
 })
 
 function createWindow() {
+  // Testing: SONGFORGE_AT="x,y" opens the window there without taking focus (e.g. on a second screen)
+  const at = process.env.SONGFORGE_PROFILE ? process.env.SONGFORGE_AT?.split(',').map(Number) : undefined
   win = new BrowserWindow({
     width: 1360,
     height: 880,
+    ...(at?.length === 2 && at.every(Number.isFinite) ? { x: at[0], y: at[1], width: 1060, height: 1200 } : {}),
     minWidth: 940,
     minHeight: 640,
     backgroundColor: '#0b0b0e',
@@ -115,13 +120,21 @@ function createWindow() {
       sandbox: false
     }
   })
-  win.once('ready-to-show', () => win?.show())
+  win.once('ready-to-show', () => (at ? win?.showInactive() : win?.show()))
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url)
     return { action: 'deny' }
   })
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else win.loadFile(join(here, '../renderer/index.html'))
+}
+
+/** Running downloads and forges the user can cancel, by job id. */
+const jobs = new Map<string, AbortController>()
+function cancellable<T>(jobId: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const ctl = new AbortController()
+  jobs.set(jobId, ctl)
+  return work(ctl.signal).finally(() => jobs.delete(jobId))
 }
 
 const progress = (jobId: string) => (stage: string, percent: number, detail?: string) =>
@@ -148,8 +161,18 @@ function registerIpc() {
   ipcMain.handle('library:get', () => getLibrary())
 
   ipcMain.handle('source:prepare', (_e, jobId: string, url: string) =>
-    prepareSource(url, getSettings().downloadVideoPreview, progress(jobId)).then((s) => ({ ...s, startHint: extractStartTime(url) }))
+    cancellable(jobId, (signal) => prepareSource(url, getSettings().downloadVideoPreview, progress(jobId), signal)).then((s) => ({
+      ...s,
+      startHint: extractStartTime(url)
+    }))
   )
+  ipcMain.handle('source:quick', (_e, jobId: string, url: string) => cancellable(jobId, (signal) => quickDownload(url, progress(jobId), signal)))
+  ipcMain.handle('job:cancel', (_e, jobId: string) => {
+    jobs.get(jobId)?.abort()
+    return jobs.has(jobId)
+  })
+  ipcMain.handle('wmas:path', () => wmasPath())
+  ipcMain.handle('wmas:open', (_e, file?: string) => openInWmas(file))
   ipcMain.handle('source:recent', () => listCachedSources())
   ipcMain.handle('youtube:search', (_e, q: string) => searchYouTube(q))
   ipcMain.handle('source:playlist', (_e, url: string) => expandPlaylist(url))

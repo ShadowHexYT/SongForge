@@ -1,7 +1,7 @@
 {
   "name": "songforge",
   "productName": "SongForge",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Clip songs from YouTube, tag them, and listen in SongForge or Spotify Local Files.",
   "main": "./out/main/index.js",
   "type": "module",

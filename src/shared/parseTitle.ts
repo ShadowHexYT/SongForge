@@ -17,6 +17,7 @@ const NOISE = [
   /\b(official\s+)?(lyric|lyrics)\s+video\b/gi,
   /\bofficial\s+audio\b/gi,
   /\b(fan\s?cam|focus\s?cam|직캠|직캠\s?\d*|full\s?cam|vertical)\b/gi,
+  /\b(4k|8k|hd|hq)\s+remaster(ed)?\b/gi, // "(4K Remaster)" is about the video, not the song
   /\b(4k|8k|1080p|60fps|hd|uhd|hq)\b/gi,
   /\b\d{6}\b/g, // 241005 date stamps
   /@\s?.*$/g, // "@ Music Bank ..."
@@ -27,6 +28,9 @@ function clean(s: string): string {
   let out = s
   for (const re of NOISE) out = out.replace(re, ' ')
   return out
+    .replace(/[(（]\s*[)）]/g, ' ') // brackets left empty, e.g. "(Official Video)"
+    .replace(/([(（])\s+/g, '$1')
+    .replace(/\s+([)）])/g, '$1')
     .replace(/\s{2,}/g, ' ')
     .replace(/^[\s\-–—_:|•·∙★☆♪♬~]+|[\s\-–—_:|•·∙★☆♪♬~]+$/g, '')
     .trim()

@@ -20,5 +20,5 @@ export function Sheets() {
   if (sheet.kind === 'pack') return <PackDialog songIds={sheet.songIds} name={sheet.name} />
   if (sheet.kind === 'medley') return <MedleyDialog songIds={sheet.songIds} />
   if (sheet.kind === 'dupes') return <DuplicatesDialog />
-  return <PlaylistPicker key={sheet.urls[0]} urls={sheet.urls} />
+  return <PlaylistPicker key={sheet.urls[0]} urls={sheet.urls} quick={sheet.quick} />
 }

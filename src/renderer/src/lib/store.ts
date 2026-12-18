@@ -23,7 +23,7 @@ export type Sheet =
   | { kind: 'pack'; songIds: string[]; name: string }
   | { kind: 'medley'; songIds: string[] }
   | { kind: 'dupes' }
-  | { kind: 'playlist'; urls: string[] }
+  | { kind: 'playlist'; urls: string[]; quick?: boolean }
 
 interface AppState {
   route: Route

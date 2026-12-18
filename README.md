@@ -12,6 +12,7 @@ After that, SongForge updates itself: when a new release is out, a card in the a
 
 ### Getting songs in
 - **One smart box.** Paste one or many links and they go into a background download queue. Type anything else and it searches YouTube inside the app.
+- **Quick download.** Press Quick download instead of Forge to save the whole video as a tagged MP3, straight into your library, with no clipping. Works for search results, queued videos and whole playlists too. Anything still downloading can be canceled.
 - **Many sites.** Any link yt-dlp supports, including YouTube, TikTok, Instagram, X, SoundCloud, Bilibili and Weverse. Login and region errors are explained in plain words.
 - **Whole playlists and channels.** Paste a YouTube playlist or channel, or a SoundCloud set or artist page, and tick which videos to queue. Videos you've already forged are marked. Lists over 50 videos start unticked.
 - **Clipboard prompt.** When you switch back to SongForge after copying a link, it asks whether to forge it. The clipboard is read only at that moment and is never stored.
@@ -42,6 +43,7 @@ After that, SongForge updates itself: when a new release is out, a card in the a
 - **Versions.** Songs with the same title stack together, with A/B switching at the same spot in Now Playing.
 - **Find duplicates** (Library → More). Finds songs you have twice and keeps the copy you choose; playlists switch to it. Different versions never count.
 - **Medley / mashup.** Join songs into one track, with an adjustable crossfade, matched loudness and a fade-out at the end.
+- **Break it down.** If What Makes a Song is installed too, a song's menu (and the sidebar) can send it there to be split into vocals, drums, bass and the rest. The option only shows when both apps are installed.
 - **Re-clip and edit.** Change tags and cover later without re-encoding, or re-clip a song from its cached source.
 
 ### Sharing

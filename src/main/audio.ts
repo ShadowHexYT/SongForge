@@ -99,7 +99,7 @@ function eqFilters(fx: FxSettings): string[] {
   return f
 }
 
-export async function exportSong(req: ExportRequest, onProgress: Progress): Promise<Song> {
+export async function exportSong(req: ExportRequest, onProgress: Progress, signal?: AbortSignal): Promise<Song> {
   const settings = getSettings()
   const outDir = ensureDir(settings.outputDir)
   const existing = req.songId ? getLibrary().songs.find((s) => s.id === req.songId) : undefined
@@ -171,6 +171,7 @@ export async function exportSong(req: ExportRequest, onProgress: Progress): Prom
 
     const base0 = separating ? 65 : 5
     const r = await run(ffmpegPath(), args, {
+      signal,
       onLine: parseProgress(outLength, (p) => onProgress('Encoding MP3', base0 + p * ((95 - base0) / 100)))
     })
     if (r.code !== 0) throw new Error('ffmpeg failed: ' + r.stderr.trim().split(/\r?\n/).pop())

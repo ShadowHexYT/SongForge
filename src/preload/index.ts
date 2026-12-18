@@ -31,6 +31,8 @@ const api = {
   },
   source: {
     prepare: (jobId: string, url: string) => invoke<PreparedSource & { startHint: number | null }>('source:prepare', jobId, url),
+    /** Save the whole video as an MP3 without the editor */
+    quick: (jobId: string, url: string) => invoke<Song>('source:quick', jobId, url),
     recent: () =>
       invoke<Array<Pick<PreparedSource, 'id' | 'title' | 'channel' | 'url' | 'duration' | 'thumbnailPath'>>>('source:recent'),
     clearCache: () => invoke<boolean>('source:clearCache'),
@@ -75,6 +77,13 @@ const api = {
     search: (title: string, artist: string, duration?: number) => invoke<LyricsResult[]>('lyrics:search', title, artist, duration),
     /** Translate and romanize a song's lyrics (kept with the song after the first time) */
     translate: (songId: string) => invoke<Song | null>('lyrics:translate', songId)
+  },
+  /** Stop a download or quick download that's still running */
+  cancelJob: (jobId: string) => invoke<boolean>('job:cancel', jobId),
+  /** What Makes a Song, Hunter's song breakdown app (only offered when it's installed) */
+  wmas: {
+    path: () => invoke<string | null>('wmas:path'),
+    open: (file?: string) => invoke<boolean>('wmas:open', file)
   },
   notify: (title: string, body: string) => invoke<void>('notify', title, body),
   session: {
