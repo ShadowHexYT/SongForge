@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
@@ -204,24 +205,14 @@ async function prepareLocal(url: string, onProgress: Progress, signal?: AbortSig
   return prepared
 }
 
-/** Delete a source folder that never finished downloading (no source.json yet). */
-function removePartial(dir: string) {
-  if (existsSync(join(dir, 'source.json'))) return
-  try {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 })
-  } catch {
-    /* still locked; the next download of this video reuses it */
-  }
-}
-
 export async function prepareSource(url: string, withVideo: boolean, onProgress: Progress, signal?: AbortSignal): Promise<PreparedSource> {
   if (url.startsWith('file:')) return prepareLocal(url, onProgress, signal)
   onProgress('Checking downloader', 2)
   await ensureYtdlp((p) => onProgress('Installing yt-dlp (first run)', p * 0.1))
   onProgress('Reading video info', 8)
   const info = await fetchInfo(url, signal)
-  const dir = ensureDir(join(paths.cache, info.id))
-  const manifest = join(dir, 'source.json')
+  const cacheDir = ensureDir(join(paths.cache, info.id))
+  const manifest = join(cacheDir, 'source.json')
 
   if (existsSync(manifest)) {
     const cached = JSON.parse(readFileSync(manifest, 'utf8')) as PreparedSource
@@ -230,9 +221,22 @@ export async function prepareSource(url: string, withVideo: boolean, onProgress:
       return { ...cached, ...info }
     }
   }
-  // A canceled download leaves half-written files behind: remove them once yt-dlp has let go
-  signal?.addEventListener('abort', () => setTimeout(() => removePartial(dir), 1500), { once: true })
+  // A retry can start before Windows releases the canceled downloader's files.
+  const dir = mkdtempSync(join(cacheDir, 'download-'))
+  let prepared: PreparedSource
+  try {
+    prepared = await downloadSource(url, info, dir, withVideo, onProgress, signal)
+    if (signal?.aborted) throw new CanceledError()
+    writeFileSync(manifest, JSON.stringify(prepared))
+  } catch (error) {
+    void rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 }).catch(() => {})
+    throw error
+  }
+  onProgress('Ready', 100)
+  return prepared
+}
 
+async function downloadSource(url: string, info: SourceInfo, dir: string, withVideo: boolean, onProgress: Progress, signal?: AbortSignal): Promise<PreparedSource> {
   let audioPct = 0
   let videoPct = withVideo ? 0 : 100
   const report = () => onProgress('Downloading', 10 + ((audioPct + videoPct) / 2) * 0.75)
@@ -283,10 +287,7 @@ export async function prepareSource(url: string, withVideo: boolean, onProgress:
   const peaksPerSecond = 50
   const peaks = await computePeaks(audioPath, peaksPerSecond, signal)
 
-  const prepared: PreparedSource = { ...info, audioPath, videoPath, thumbnailPath, peaks, peaksPerSecond }
-  writeFileSync(manifest, JSON.stringify(prepared))
-  onProgress('Ready', 100)
-  return prepared
+  return { ...info, audioPath, videoPath, thumbnailPath, peaks, peaksPerSecond }
 }
 
 export function listCachedSources(): Array<Pick<PreparedSource, 'id' | 'title' | 'channel' | 'url' | 'duration' | 'thumbnailPath'>> {

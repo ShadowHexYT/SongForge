@@ -1,11 +1,13 @@
-import { copyFileSync, existsSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { copyFileSync, existsSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { publishMp3 } from './publishMp3'
+import { join, relative, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { CLIP_DEFAULTS, FX_DEFAULTS, type ClipSettings, type ExportRequest, type FxSettings, type Song, type SongMeta } from '@shared/types'
 import { impulseWav, reverbMix } from '@shared/reverb'
 import { parseLrc } from '@shared/lrc'
 import { ensureDir, getLibrary, getSettings, mutateLibrary, paths } from './store'
-import { demucsStatus, ffmpegPath, run } from './tools'
+import { CanceledError, demucsStatus, ffmpegPath, run } from './tools'
 import { translateLyrics } from './translate'
 
 type Progress = (stage: string, percent: number, detail?: string) => void
@@ -24,11 +26,24 @@ export function uniquePath(dir: string, base: string, ext: string, keep?: string
 /** The .lrc file that sits next to an MP3, for players that show synced lyrics. */
 export const lrcPathFor = (mp3: string) => mp3.replace(/\.[^.\\/]+$/, '') + '.lrc'
 
-/** Write, move or remove the .lrc sidecar so it always matches the MP3. */
-function syncLrc(mp3: string, synced: string | undefined, previousMp3?: string) {
-  if (previousMp3 && resolve(previousMp3) !== resolve(mp3)) rmSync(lrcPathFor(previousMp3), { force: true })
+/** Write or remove the .lrc sidecar so it always matches the MP3. */
+function syncLrc(mp3: string, synced: string | undefined) {
   if (synced?.trim()) writeFileSync(lrcPathFor(mp3), synced.trim() + '\r\n', 'utf8')
   else rmSync(lrcPathFor(mp3), { force: true })
+}
+
+function saveEncoded(staged: string, dir: string, base: string, previous?: Song) {
+  if (previous && getLibrary().songs.find((s) => s.id === previous.id)?.filePath !== previous.filePath) {
+    throw new Error('The song was moved or deleted while encoding.')
+  }
+  return publishMp3(staged, dir, base, previous?.filePath)
+}
+
+function removePrevious(finalPath: string, previous?: string) {
+  if (!previous || !relative(previous, finalPath)) return
+  // The new file and library record are saved before retiring a renamed song.
+  rmSync(previous, { force: true })
+  rmSync(lrcPathFor(previous), { force: true })
 }
 
 export function metadataArgs(meta: SongMeta, sourceUrl: string): string[] {
@@ -104,7 +119,8 @@ export async function exportSong(req: ExportRequest, onProgress: Progress, signa
   const outDir = ensureDir(settings.outputDir)
   const existing = req.songId ? getLibrary().songs.find((s) => s.id === req.songId) : undefined
   const id = existing?.id ?? randomUUID()
-  const workDir = ensureDir(join(paths.tmp, id))
+  const workDir = ensureDir(join(paths.tmp, randomUUID()))
+  const tmpOut = join(outDir, `.songforge-${randomUUID()}.tmp`)
   const { meta } = req
   const clip: ClipSettings = { ...CLIP_DEFAULTS, ...req.clip, fx: { ...FX_DEFAULTS, ...req.clip.fx } }
   const { fx } = clip
@@ -139,8 +155,6 @@ export async function exportSong(req: ExportRequest, onProgress: Progress, signa
 
     const coverPath = storeCover(id, req.cover)
     const base = sanitizeFilename(meta.artist ? `${meta.artist} - ${meta.title}` : meta.title)
-    const finalPath = uniquePath(outDir, base, '.mp3', existing?.filePath)
-    const tmpOut = join(workDir, 'out.mp3')
 
     const args = ['-y', '-v', 'error', '-nostats', '-progress', 'pipe:1', '-ss', String(start), '-t', String(length), '-i', input]
     let next = 1
@@ -167,7 +181,7 @@ export async function exportSong(req: ExportRequest, onProgress: Progress, signa
     }
     if (coverPath) args.push('-map', `${coverIndex}:v:0`, ...coverArgs)
     args.push('-map_metadata', '-1', '-c:a', 'libmp3lame', '-b:a', `${settings.bitrate}k`, '-ar', '44100', '-id3v2_version', '3', '-write_id3v1', '1')
-    args.push(...metadataArgs(meta, req.source.url), tmpOut)
+    args.push(...metadataArgs(meta, req.source.url), '-f', 'mp3', tmpOut)
 
     const base0 = separating ? 65 : 5
     const r = await run(ffmpegPath(), args, {
@@ -176,10 +190,9 @@ export async function exportSong(req: ExportRequest, onProgress: Progress, signa
     })
     if (r.code !== 0) throw new Error('ffmpeg failed: ' + r.stderr.trim().split(/\r?\n/).pop())
 
-    if (existing && existing.filePath !== finalPath && existsSync(existing.filePath)) rmSync(existing.filePath)
-    if (existsSync(finalPath)) rmSync(finalPath)
-    renameSync(tmpOut, finalPath)
-    syncLrc(finalPath, meta.syncedLyrics, existing?.filePath)
+    if (signal?.aborted) throw new CanceledError()
+    const finalPath = saveEncoded(tmpOut, outDir, base, existing)
+    syncLrc(finalPath, meta.syncedLyrics)
 
     const now = Date.now()
     const song: Song = {
@@ -204,10 +217,11 @@ export async function exportSong(req: ExportRequest, onProgress: Progress, signa
       if (i >= 0) lib.songs[i] = song
       else lib.songs.unshift(song)
     })
+    removePrevious(finalPath, existing?.filePath)
     onProgress('Saved', 100)
     return song
   } finally {
-    rmSync(workDir, { recursive: true, force: true })
+    await Promise.allSettled([rm(tmpOut, { force: true }), rm(workDir, { recursive: true, force: true })])
   }
 }
 
@@ -217,31 +231,29 @@ export async function retagSong(songId: string, meta: SongMeta, cover: string | 
   if (!song) throw new Error('Song not found')
   if (!existsSync(song.filePath)) throw new Error('The MP3 file is missing from disk')
   const coverPath = cover === song.coverPath ? song.coverPath : storeCover(songId, cover)
-  const workDir = ensureDir(join(paths.tmp, songId + '-tag'))
-  const tmpOut = join(workDir, 'out.mp3')
+  const outDir = ensureDir(getSettings().outputDir)
+  const tmpOut = join(outDir, `.songforge-${randomUUID()}.tmp`)
   try {
     const args = ['-y', '-v', 'error', '-i', song.filePath]
     if (coverPath) args.push('-i', coverPath)
     args.push('-map', '0:a:0')
     if (coverPath) args.push('-map', '1:v:0', ...coverArgs)
-    args.push('-c:a', 'copy', '-map_metadata', '-1', '-id3v2_version', '3', '-write_id3v1', '1', ...metadataArgs(meta, song.sourceUrl), tmpOut)
+    args.push('-c:a', 'copy', '-map_metadata', '-1', '-id3v2_version', '3', '-write_id3v1', '1', ...metadataArgs(meta, song.sourceUrl), '-f', 'mp3', tmpOut)
     const r = await run(ffmpegPath(), args)
     if (r.code !== 0) throw new Error('ffmpeg failed: ' + r.stderr.trim().split(/\r?\n/).pop())
 
-    const dir = getSettings().outputDir
     const base = sanitizeFilename(meta.artist ? `${meta.artist} - ${meta.title}` : meta.title)
-    const finalPath = uniquePath(ensureDir(dir), base, '.mp3', song.filePath)
-    rmSync(song.filePath)
-    renameSync(tmpOut, finalPath)
-    syncLrc(finalPath, meta.syncedLyrics, song.filePath)
+    const finalPath = saveEncoded(tmpOut, outDir, base, song)
+    syncLrc(finalPath, meta.syncedLyrics)
 
     const updated: Song = { ...song, ...meta, coverPath, filePath: finalPath, updatedAt: Date.now() }
     mutateLibrary((lib) => {
       lib.songs = lib.songs.map((s) => (s.id === songId ? updated : s))
     })
+    removePrevious(finalPath, song.filePath)
     return updated
   } finally {
-    rmSync(workDir, { recursive: true, force: true })
+    await rm(tmpOut, { force: true }).catch(() => {})
   }
 }
 
